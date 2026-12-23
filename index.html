@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Off Book</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#171114);--ink:light-dark(#21151a,#f4ecee);--soft:light-dark(#6d5a61,#b7a5ab);--line:light-dark(#e6dcdf,#3a2c32);--red:#7a1230;--mark:light-dark(#ffe95c,#5c4d00);--bad:light-dark(#b3001b,#ff8f9c)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
+header{background:var(--red);color:#fff;padding:20px 16px}
+header>div,main,#bar>div{max-width:760px;margin:auto}
+h1{margin:0;font-size:34px;line-height:1.05}
+main{padding:20px 16px 230px}
+button,select,input,textarea,.file{font:inherit;font-size:16px;min-height:44px;border-radius:8px;border:1px solid var(--soft);background:var(--bg);color:var(--ink);padding:8px 14px}
+button,.file{cursor:pointer}
+.file{display:inline-flex;align-items:center}.file input{position:absolute;opacity:0;width:1px;height:1px;min-height:0;padding:0}
+:focus-visible,.file:focus-within{outline:3px solid #2f7dff;outline-offset:2px}
+.go{background:var(--red);color:#fff;border-color:var(--red);font-weight:700}
+[aria-pressed=true]{background:var(--mark);font-weight:700}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}
+textarea,#title{width:100%}textarea{height:50vh;line-height:1.5}
+label.check{display:flex;gap:8px;align-items:center;min-height:44px}.check input{width:22px;height:22px;min-height:0}
+#scenes button.open{flex:1;text-align:left;font-weight:700}
+.l{padding:10px;border-radius:8px;scroll-margin:120px;overflow-wrap:anywhere}
+.l button{min-height:32px;padding:2px 10px;font-size:14px}
+.l .who{border:0;background:none;padding:0;font-weight:700;color:inherit}
+.l p{margin:2px 0;white-space:pre-line}
+.dir{color:var(--soft);font-style:italic}
+.me p{background:var(--mark);padding:4px 8px;border-radius:4px}
+.now{outline:3px solid var(--red)}
+.miss{color:var(--bad);text-decoration:underline;font-weight:700}
+#bar{position:fixed;inset:auto 0 0;background:var(--bg);border-top:2px solid var(--red);padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+#bar .row{margin:6px 0 0}#next{flex:1}
+#status{min-height:1.5em}
+.hint{color:var(--soft)}
+</style>
+</head>
+<body>
+<header><div><h1>Off Book</h1>Learn your lines with someone reading in.</div></header>
+<main>
+<p id="msg" role="alert" hidden></p>
+
+<section id="home">
+  <div id="scenes"></div>
+  <div class="row"><button class="go" id="add">Add a script</button>
+  <label class="file">Open an Off Book file<input type="file" id="load" accept=".json,application/json"></label></div>
+  <p class="hint">Scripts and recordings are kept in this browser only. Use “Save to file” in a script to back it up or send it to someone.</p>
+</section>
+
+<section id="edit" hidden>
+  <p><label>Title<br><input id="title"></label></p>
+  <div class="row"><label class="file">Import a PDF or text file<input type="file" id="pdf" accept=".pdf,.txt,application/pdf,text/plain"></label></div>
+  <p><label>Script<br><textarea id="text" spellcheck="false" placeholder="ANNA: Is anyone there?&#10;BEN: (entering) Only me."></textarea></label></p>
+  <p class="hint">Start each speech with the character’s name, as in “ANNA: Hello”, or put the name in capitals on its own line. A blank line ends a speech. Put stage directions in (brackets).</p>
+  <p id="found" aria-live="polite"></p>
+  <div class="row"><button class="go" id="save">Save script</button><button id="cancel">Cancel</button></div>
+</section>
+
+<section id="play" hidden>
+  <div class="row"><button id="back">All scripts</button><button id="change">Edit</button><button id="export">Save to file</button></div>
+  <h2 id="name"></h2>
+  <div>Who are you playing? <span class="hint">Pick more than one if you double up.</span><div class="row" id="chars"></div></div>
+  <div class="row">
+    <label>My lines <select id="mode"><option value="show">Shown</option><option value="first">First letters</option><option value="hide">Hidden</option></select></label>
+    <label>Speed <select id="rate"><option value=".8">Slow</option><option value="1">Normal</option><option value="1.25">Fast</option><option value="1.6">Speed run</option></select></label>
+  </div>
+  <label class="check"><input type="checkbox" id="mic">Listen for my lines and carry on by itself</label>
+  <details><summary>Voices and recordings</summary>
+    <div id="voices"></div>
+    <label class="check"><input type="checkbox" id="recmode">Record the other parts in a real voice</label>
+  </details>
+  <p class="hint" id="tip">Tap any line to start from there.</p>
+  <div id="lines"></div>
+</section>
+</main>
+<div id="bar" hidden><div>
+  <div id="status" role="status"></div>
+  <div class="row" id="idle"><button class="go" id="start">Start from the top</button></div>
+  <div class="row" id="running"><button class="go" id="next">Carry on</button><button id="prompt">Line?</button><button id="prev">Back</button><button id="stop">Stop</button></div>
+</div></div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const say = t => { $('msg').textContent = t; $('msg').hidden = !t; if (t) $('msg').scrollIntoView({block: 'center'}); };
+
+/* ---------- reading a script ---------- */
+const HEADING = /^(ACT|SCENE|INT|EXT|FADE|CUT|END|THE END|LIGHTS|BLACKOUT|CURTAIN|INTERVAL|PROLOGUE|EPILOGUE|CONTINUED|MORE)\b/;
+const NAME = String.raw`\p{Lu}[\p{L}\p{N} .'’&/\-]{0,30}?`;
+const COLON = new RegExp(`^(${NAME})\\s*(\\([^)]*\\))?\\s*:\\s*(.*)$`, 'u');
+const INLINE = new RegExp(`^(\\p{Lu}[\\p{Lu}\\p{N} '’&/\\-]{1,28}?)(?:\\.\\s+|\\t+|\\s{2,})(\\S.*)$`, 'u');
+const ALONE = new RegExp(`^(${NAME})\\.?\\s*(\\([^)]*\\))?$`, 'u');
+const caps = s => s === s.toUpperCase();
+const tidy = s => s.replace(/\s+/g, ' ').trim().toUpperCase();
+
+function speech(raw) { // -> {who, text, sure} when the line opens a speech
+  let m = raw.match(COLON);
+  if (m && !HEADING.test(m[1]) && m[1].split(/\s+/).length <= 4) return {who: tidy(m[1]), text: [m[2], m[3]].filter(Boolean).join(' '), sure: caps(m[1])};
+  m = raw.match(ALONE);
+  if (m && caps(m[1]) && /\p{L}{2}/u.test(m[1]) && !HEADING.test(m[1])) return {who: tidy(m[1]), text: /cont|v\.?o|o\.?s/i.test(m[2] || '') ? '' : m[2] || '', sure: true};
+  m = raw.match(INLINE);
+  if (m && !HEADING.test(m[1])) return {who: tidy(m[1]), text: m[2], sure: false};
+}
+function parse(text) {
+  const raws = text.split(/\r?\n/).map(s => s.trim()).filter(s => !/^(page )?\d+\.?$/i.test(s) && !/^\((MORE|CONTINUED)\)$/i.test(s));
+  const opens = raws.map(speech), count = {};
+  for (const o of opens) if (o) count[o.who] = (count[o.who] || 0) + 1;
+  const out = [];
+  let cur = null;
+  raws.forEach((raw, i) => {
+    const o = opens[i];
+    if (!raw) { if (cur?.text) cur = null; }
+    // an uncertain name ("Listen: ...") only counts when it opens two or more lines
+    else if (o && (o.sure || count[o.who] > 1)) out.push(cur = {who: o.who, text: o.text});
+    else if (cur) cur.text += (cur.text ? ' ' : '') + raw;
+    else out.push({text: raw});
+  });
+  return out.filter(l => l.text);
+}
+const spoken = t => t.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+const words = t => spoken(t).toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{N}]+/gu) || [];
+
+/* which wanted words were heard, in order (longest common subsequence) */
+function matched(want, got) {
+  const t = Array.from({length: want.length + 1}, () => new Uint16Array(got.length + 1));
+  for (let i = want.length - 1; i >= 0; i--) for (let j = got.length - 1; j >= 0; j--)
+    t[i][j] = want[i] === got[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
+  const hit = want.map(() => false);
+  for (let i = 0, j = 0; i < want.length && j < got.length;)
+    if (want[i] === got[j]) { hit[i++] = true; j++; } else if (t[i + 1][j] >= t[i][j + 1]) i++; else j++;
+  return hit;
+}
+function finished(want, got) { // most of the line heard, and its ending just now
+  const hit = matched(want, got);
+  return hit.filter(Boolean).length >= want.length * .6 && want.slice(-3).some(w => got.slice(-3).includes(w));
+}
+
+/* ---------- storage ---------- */
+let scenes = [];
+try { scenes = JSON.parse(localStorage.offbook || 'null') || [sample()]; }
+catch { say('This browser is not letting Off Book read saved scripts.'); }
+function store() {
+  try { localStorage.offbook = JSON.stringify(scenes); return true; }
+  catch { say('Could not save: this browser’s storage is full or switched off. Copy your script somewhere safe.'); return false; }
+}
+function sample() {
+  return {id: 'sample', title: 'Sample: The Importance of Being Earnest', me: ['ALGERNON'], voices: {}, text:
+`ALGERNON: Did you hear what I was playing, Lane?
+LANE: I didn't think it polite to listen, sir.
+ALGERNON: I'm sorry for that, for your sake. I don't play accurately, any one can play accurately, but I play with wonderful expression.
+LANE: Yes, sir.
+ALGERNON: And, speaking of the science of Life, have you got the cucumber sandwiches cut for Lady Bracknell?
+LANE: Yes, sir. (Hands them on a salver.)`};
+}
+const dbReady = new Promise((ok, no) => {
+  const r = indexedDB.open('offbook', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('rec');
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+});
+dbReady.catch(() => {});
+const rec = async (mode, fn) => { const tx = (await dbReady).transaction('rec', mode), q = fn(tx.objectStore('rec'));
+  return new Promise((ok, no) => { tx.oncomplete = () => ok(q.result); tx.onerror = tx.onabort = () => no(tx.error); }); };
+const mine = id => IDBKeyRange.bound(id + '|', id + '|\uffff');
+// shortcut: recordings are keyed by name + wording, so rewording a line orphans its recording; add clean-up if storage gets tight
+const key = l => `${scene.id}|${l.who}|${l.text}`;
+
+/* ---------- screens ---------- */
+let scene, lines = [], recorded = new Set(), editing;
+function show(id) {
+  halt(); stopRecording(); say('');
+  for (const s of ['home', 'edit', 'play']) $(s).hidden = s !== id;
+  $('bar').hidden = id !== 'play'; scrollTo(0, 0);
+}
+function home() {
+  show('home');
+  $('scenes').replaceChildren(...scenes.map(s => {
+    const del = el('button', {textContent: 'Delete', onclick: async () => {
+      if (!confirm(`Delete “${s.title}” and its recordings?`)) return;
+      scenes = scenes.filter(x => x !== s); store();
+      await rec('readwrite', o => o.delete(mine(s.id))).catch(() => {}); home();
+    }});
+    del.ariaLabel = 'Delete ' + s.title;
+    return el('div', {className: 'row'}, el('button', {className: 'open', textContent: s.title, onclick: () => open(s)}), del);
+  }));
+}
+function edit(s) {
+  show('edit'); editing = s;
+  $('title').value = s?.title || ''; $('text').value = s?.text || ''; found();
+}
+function cast(ls) { const c = {}; for (const l of ls) if (l.who) c[l.who] = (c[l.who] || 0) + 1; return c; }
+function found() {
+  const c = Object.entries(cast(parse($('text').value)));
+  $('found').textContent = c.length ? 'Characters found: ' + c.map(([n, k]) => `${n} (${k})`).join(', ') : 'No characters found yet.';
+  return c.length;
+}
+$('text').oninput = found;
+$('add').onclick = () => edit();
+$('cancel').onclick = () => editing ? open(editing) : home();
+$('save').onclick = () => {
+  if (!found()) return say('No characters found. Put each name before its line, like “ANNA: Hello”.');
+  const s = editing || {id: Date.now().toString(36), me: [], voices: {}};
+  s.title = $('title').value.trim() || 'Untitled script'; s.text = $('text').value;
+  if (!editing) scenes.push(s);
+  editing = s;
+  if (store()) open(s);
+};
+
+async function open(s) {
+  scene = s; lines = parse(s.text); recorded = new Set();
+  show('play'); $('name').textContent = s.title; $('recmode').checked = false;
+  s.me = s.me.filter(n => cast(lines)[n]);
+  setup(); draw();
+  try { recorded = new Set(await rec('readonly', o => o.getAllKeys(mine(s.id)))); } catch { }
+  if (scene === s) draw();
+}
+function setup() {
+  const c = Object.keys(cast(lines));
+  $('chars').replaceChildren(...c.map(n => {
+    const b = el('button', {textContent: n, onclick: () => {
+      scene.me = isMe({who: n}) ? scene.me.filter(x => x !== n) : [...scene.me, n];
+      store(); halt(); setup(); draw(); [...$('chars').children].find(x => x.textContent === n).focus();
+    }});
+    b.ariaPressed = scene.me.includes(n); return b;
+  }));
+  const vs = voices();
+  $('voices').replaceChildren(...c.filter(n => !scene.me.includes(n)).map(n => {
+    const sel = el('select', {onchange: () => { scene.voices[n] = sel.value; store(); }}, ...vs.map(v => new Option(v.name, v.voiceURI)));
+    sel.value = voiceFor(n)?.voiceURI || '';
+    return el('label', {className: 'row'}, n + ' ', sel);
+  }));
+}
+const isMe = l => scene.me.includes(l.who);
+
+/* ---------- drawing the script ---------- */
+let revealed = {}, results = {};
+function body(l, i) {
+  const p = el('p'), r = results[i];
+  if (!isMe(l) || $('mode').value === 'show' && !r) p.textContent = l.text;
+  else if (r || revealed[i] === 2) {
+    let k = 0; // mark missed words, leaving stage directions alone
+    for (const bit of l.text.split(/(\([^)]*\)|\[[^\]]*\]|\s+)/)) {
+      const n = words(bit).length, miss = n && r?.hit && r.hit.slice(k, k + n).includes(false); k += n;
+      p.append(miss ? el('span', {className: 'miss', textContent: bit}) : bit);
+    }
+  } else p.textContent = spoken(l.text).split(' ').map((w, k) =>
+    revealed[i] && k < 3 ? w : $('mode').value === 'first' ? w.replace(/([\p{L}\p{N}])[\p{L}\p{N}'’]*/gu, '$1') : '•••').join(' ');
+  return p;
+}
+function row(l, i) {
+  if (!l.who) return el('div', {className: 'l dir', textContent: l.text});
+  const d = el('div', {className: 'l' + (isMe(l) ? ' me' : '') + (i === at ? ' now' : '')});
+  d.append(el('button', {className: 'who', textContent: l.who, title: 'Start from here'}), body(l, i));
+  if ($('recmode').checked && !isMe(l)) {
+    const has = recorded.has(key(l)), on = taping?.i === i;
+    d.append(el('button', {textContent: on ? '■ Stop' : has ? '● Record again' : '● Record', onclick: () => record(i)}));
+    if (has && !on) d.append(' ', el('button', {textContent: '▶ Play', onclick: () => { halt(); cue(l); }}));
+  } else d.onclick = () => go(i);
+  return d;
+}
+const draw = () => $('lines').replaceChildren(...lines.map(row));
+const redraw = i => lines[i] && $('lines').children[i]?.replaceWith(row(lines[i], i));
+$('mode').onchange = () => { halt(); draw(); };
+$('recmode').onchange = () => { halt(); stopRecording(); draw(); $('tip').textContent = $('recmode').checked ? 'Tap Record, read the line, tap Stop. Recorded lines replace the computer voice.' : 'Tap any line to start from there.'; };
+
+/* ---------- reading in the other parts ---------- */
+const player = new Audio();
+const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+const synth = window.speechSynthesis;
+const voices = () => { const all = synth?.getVoices() || [], en = all.filter(v => /^en/i.test(v.lang)), gb = en.filter(v => /GB/i.test(v.lang)); return [...gb, ...en.filter(v => !gb.includes(v)), ...(en.length ? [] : all)]; };
+function voiceFor(who) {
+  const vs = voices();
+  return vs.find(v => v.voiceURI === scene.voices[who]) || vs[Object.keys(cast(lines)).filter(n => !scene.me.includes(n)).indexOf(who) % Math.min(vs.length, 6)];
+}
+if (synth) synth.onvoiceschanged = () => { if (scene && !$('play').hidden) setup(); };
+
+let release = () => {}, keep; // release() ends whatever we are waiting for
+const wait = begin => new Promise(done => { release = done; begin(done); });
+async function cue(l) {
+  let blob; const id = run;
+  if (recorded.has(key(l))) try { blob = await rec('readonly', o => o.get(key(l))); } catch { }
+  if (id !== run) return; // stopped while loading
+  return blob ? playBlob(blob) : wait(done => {
+    const text = spoken(l.text);
+    if (!text) return done();
+    if (!voices().length) return void ($('status').textContent = 'No computer voice here. Read the line, then tap Carry on.');
+    // sentence by sentence: Chrome cuts off long utterances
+    keep = (text.match(/[^.!?]+[.!?]*["”’']*\s*/g) || [text]).map(s => Object.assign(new SpeechSynthesisUtterance(s), {voice: voiceFor(l.who), rate: +$('rate').value}));
+    keep.at(-1).onend = () => done();
+    for (const u of keep) { u.onerror = e => { if (!/interrupted|canceled/.test(e.error)) $('status').textContent = 'The voice stopped. Tap Carry on.'; }; synth.speak(u); }
+  });
+}
+const playBlob = blob => wait(done => {
+  const url = URL.createObjectURL(blob);
+  player.src = url; player.playbackRate = +$('rate').value;
+  player.onended = () => { URL.revokeObjectURL(url); done(); };
+  player.play().catch(() => { $('status').textContent = 'Could not play that recording. Tap Carry on.'; });
+});
+
+/* ---------- listening for my lines ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let ear;
+$('mic').checked = !!SR; $('mic').disabled = !SR;
+if (!SR) $('mic').parentNode.append(' (not available in this browser)');
+$('mic').onchange = () => halt();
+function deafen() { const e = ear; ear = null; if (e) { e.onend = e.onresult = e.onerror = null; e.abort(); } }
+function listen(l, i) {
+  const want = words(l.text);
+  let before = '', now = '', timer; const id = run;
+  return wait(done => {
+    if (!want.length) return done();
+    if (!$('mic').checked) return;
+    const hear = () => {
+      const e = ear = new SR();
+      e.lang = 'en-GB'; e.continuous = e.interimResults = true;
+      e.onresult = ev => {
+        now = [...ev.results].map(r => r[0].transcript).join(' ');
+        clearTimeout(timer);
+        if (finished(want, words(before + ' ' + now))) timer = setTimeout(done, 800); // a breath, in case there is more
+      };
+      e.onerror = ev => {
+        if (/not-allowed|service-not-allowed|audio-capture|network|language/.test(ev.error)) {
+          $('mic').checked = false; deafen();
+          $('status').textContent = 'Can’t listen here (' + ev.error + '). Say your line, then tap Carry on.';
+        }
+      };
+      e.onend = () => { before += ' ' + now; now = ''; setTimeout(() => { if (ear === e) hear(); }, 300); }; // browsers stop listening after a pause
+      try { e.start(); } catch { deafen(); $('status').textContent = 'Can’t listen just now. Tap Carry on.'; }
+    };
+    hear();
+  }).then(() => {
+    clearTimeout(timer); if (id === run) deafen(); // otherwise a newer line is already listening
+    const got = words(before + ' ' + now);
+    return {hit: got.length ? matched(want, got) : null, prompted: !!revealed[i]};
+  });
+}
+
+/* ---------- the run ---------- */
+let run = 0, at = -1, lock;
+function hush() { synth?.cancel(); player.pause(); deafen(); release(); }
+function halt() {
+  run++; const was = at; at = -1; hush(); redraw(was);
+  lock?.release().catch(() => {}); lock = null;
+  $('idle').hidden = false; $('running').hidden = true; $('status').textContent = '';
+}
+async function go(i) {
+  if (!scene.me.length) return say('First choose who you are playing.');
+  const fresh = at < 0;
+  halt(); stopRecording(); say(''); const id = run;
+  if (fresh) { results = {}; revealed = {}; draw(); }
+  // phones only allow sound that a tap started
+  if (!recorded.size) synth?.resume(); else { player.src = SILENCE; player.play().catch(() => {}); }
+  synth?.speak(new SpeechSynthesisUtterance(''));
+  navigator.wakeLock?.request('screen').then(w => { if (id === run) lock = w; else w.release(); }).catch(() => {});
+  $('idle').hidden = true; $('running').hidden = false; $('next').focus({preventScroll: true});
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    if (!l.who) continue;
+    const was = at; at = i; delete results[i]; delete revealed[i]; redraw(was); redraw(i);
+    $('lines').children[i].scrollIntoView({block: 'center', behavior: 'smooth'});
+    $('prompt').hidden = !isMe(l);
+    $('status').textContent = !isMe(l) ? l.who + ' is speaking' : $('mic').checked ? 'Your line. Listening…' : 'Your line. Tap Carry on when you’ve said it.';
+    const r = await (isMe(l) ? listen(l, i) : cue(l));
+    if (id !== run) return;
+    if (r) results[i] = r;
+    synth?.cancel(); player.pause();
+  }
+  halt();
+  const mineDone = Object.values(results), shaky = Object.entries(results).filter(([, r]) => r.prompted || r.hit?.includes(false));
+  $('status').textContent = shaky.length ? `End of script. ${shaky.length} of your ${mineDone.length} lines need another look.` : 'End of script. No prompts and no missed words picked up.';
+  if (shaky.length) $('lines').children[shaky[0][0]].scrollIntoView({block: 'center'});
+}
+$('start').onclick = () => go(0);
+$('stop').onclick = halt;
+$('next').onclick = () => release();
+$('prev').onclick = () => { let i = at - 1; while (i > 0 && !lines[i].who) i--; go(Math.max(i, 0)); };
+$('prompt').onclick = () => { revealed[at] = Math.min((revealed[at] || 0) + 1, 2); redraw(at); $('next').focus({preventScroll: true}); };
+
+/* ---------- recording the other parts ---------- */
+let taping;
+function stopRecording() { if (taping?.mr?.state === 'recording') taping.mr.stop(); }
+async function record(i) {
+  if (taping) return stopRecording();
+  halt(); const l = lines[i], k = key(l), s = scene, mineTape = taping = {i};
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    const type = ['audio/mp4', 'audio/webm'].find(t => MediaRecorder.isTypeSupported(t)); // mp4 plays on every phone
+    const mr = mineTape.mr = new MediaRecorder(stream, type ? {mimeType: type} : {}), parts = [];
+    mr.ondataavailable = e => parts.push(e.data);
+    mr.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop()); taping = null;
+      try { await rec('readwrite', o => o.put(new Blob(parts, {type: mr.mimeType}), k)); if (scene === s) recorded.add(k); navigator.storage?.persist?.(); }
+      catch { say('Could not save that recording: storage is full or switched off.'); }
+      if (scene === s) redraw(i);
+    };
+    if (scene !== s || $('play').hidden) { stream.getTracks().forEach(t => t.stop()); taping = null; return; }
+    mr.start();
+  } catch { taping = null; say('The microphone isn’t available. Check this page is allowed to use it.'); }
+  redraw(i);
+}
+
+/* ---------- files ---------- */
+const dataUrl = b => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(b); });
+$('export').onclick = async () => {
+  try {
+    const recs = {};
+    for (const k of recorded) recs[k.slice(scene.id.length + 1)] = await dataUrl(await rec('readonly', o => o.get(k)));
+    const {title, text, me} = scene, url = URL.createObjectURL(new Blob([JSON.stringify({offbook: 1, title, text, me, recs})], {type: 'application/json'}));
+    el('a', {href: url, download: title.replace(/[^\p{L}\p{N} -]/gu, '') + '.offbook.json'}).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch { say('Could not make the file.'); }
+};
+$('load').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (d.offbook !== 1 || typeof d.text !== 'string') throw 0;
+    const s = {id: Date.now().toString(36), title: String(d.title || 'Untitled script'), text: d.text, me: Array.isArray(d.me) ? d.me.map(String) : [], voices: {}};
+    for (const [k, v] of Object.entries(d.recs || {})) if (/^data:(audio|video)\//.test(v)) { const b = await (await fetch(v)).blob(); await rec('readwrite', o => o.put(b, s.id + '|' + k)); }
+    scenes.push(s); if (store()) open(s);
+  } catch { say('That file could not be opened. It should be one made with “Save to file”.'); }
+};
+$('pdf').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  if ($('text').value.trim() && !confirm('Replace the script text with this file?')) return;
+  say('Reading the file…');
+  try {
+    const t = /\.pdf$/i.test(f.name) || f.type === 'application/pdf' ? await pdfText(f) : await f.text();
+    if (!t.trim()) return say('That PDF is a scan (pictures of pages), so there is no text to read. Open it on a phone or in Google Docs to copy the text out, then paste it here.');
+    $('text').value = t; $('title').value ||= f.name.replace(/\.\w+$/, ''); say(''); found();
+  } catch { say('Could not read that file. PDFs need an internet connection. You can also paste the script in.'); }
+};
+async function pdfText(f) {
+  const base = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/';
+  const pdfjs = await import(base + 'pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
+  const doc = await pdfjs.getDocument({data: await f.arrayBuffer()}).promise, out = [];
+  for (let n = 1; n <= doc.numPages; n++) {
+    const rows = [];
+    for (const it of (await (await doc.getPage(n)).getTextContent()).items) {
+      if (!it.str.trim()) continue;
+      const x = it.transform[4], y = it.transform[5], h = it.height || 10;
+      let r = rows.at(-1);
+      if (!r || Math.abs(r.y - y) > h / 2) rows.push(r = {y, end: x, s: ''});
+      const gap = x - r.end;
+      r.s += (r.s && gap > h ? '  ' : r.s && gap > h * .1 ? ' ' : '') + it.str; r.end = x + it.width;
+    }
+    const gaps = rows.slice(1).map((r, i) => rows[i].y - r.y).filter(g => g > 0).sort((a, b) => a - b), usual = gaps[gaps.length >> 1];
+    rows.forEach((r, i) => { if (i && rows[i - 1].y - r.y > usual * 1.4) out.push(''); out.push(r.s); });
+  }
+  return out.join('\n');
+}
+
+$('back').onclick = home;
+$('change').onclick = () => edit(scene);
+$('rate').value = '1'; $('mode').value = 'show';
+home();
+
+/* open index.html#test to run these */
+if (location.hash === '#test') {
+  const eq = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw Error(JSON.stringify(a) + ' should be ' + JSON.stringify(b)); };
+  const p = t => parse(t).map(l => (l.who || '-') + '>' + l.text);
+  eq(p('ACT ONE\n\nANNA: Hi.\nListen: go now.\nBEN: (sits) No.\nStill no.\n\nLights fade.'), ['->ACT ONE', 'ANNA>Hi. Listen: go now.', 'BEN>(sits) No. Still no.', '->Lights fade.']);
+  eq(p("INT. BAR - DAY\n\nANNA (CONT'D)\nHello.\n12\nThere.\n\nDR. BEN\n\nHi!\nNO!"), ['->INT. BAR - DAY', 'ANNA>Hello. There.', 'DR. BEN>Hi! NO!']);
+  eq(p('HAMLET. To be.\nGHOST\tMark me.\nHAMLET  I will.\nGHOST. OK. Fine.'), ['HAMLET>To be.', 'GHOST>Mark me.', 'HAMLET>I will.', 'GHOST>OK. Fine.']);
+  eq(words("(Aside) I’m here—now!"), ['im', 'here', 'now']);
+  eq(matched(['a', 'b', 'c'], ['a', 'x', 'c']), [true, false, true]);
+  eq(finished(words('I will see you when you get there'), words('I will see you')), false);
+  eq(finished(words('I will see you when you get there'), words('I will see you when you get there')), true);
+  say('All checks passed.');
+}
+}
+</script>
+</body>
+</html>
