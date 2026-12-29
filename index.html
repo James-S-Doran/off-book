@@ -53,8 +53,13 @@ label.check{display:flex;gap:8px;align-items:center;min-height:44px}.check input
   <p><label>Title<br><input id="title"></label></p>
   <div class="row"><label class="file">Import a PDF or text file<input type="file" id="pdf" accept=".pdf,.txt,application/pdf,text/plain"></label></div>
   <p><label>Script<br><textarea id="text" spellcheck="false" placeholder="ANNA: Is anyone there?&#10;BEN: (entering) Only me."></textarea></label></p>
-  <p class="hint">Start each speech with the character’s name, as in “ANNA: Hello”, or put the name in capitals on its own line. A blank line ends a speech. Put stage directions in (brackets).</p>
-  <p id="found" aria-live="polite"></p>
+  <div role="group" aria-labelledby="foundhead"><b id="foundhead">Characters</b>
+    <div class="hint" id="foundhint" aria-live="polite"></div>
+    <div class="row" id="found"></div>
+    <div id="maybebox"><div class="hint">Are any of these characters too? Tap to add them.</div><div class="row" id="maybe"></div></div>
+    <form class="row" id="addname"><label>Someone missing? <input id="newname" placeholder="Name as written in the script" autocomplete="off"></label><button>Add</button></form>
+  </div>
+  <p class="hint">Most layouts work as they are. A blank line ends a speech, and stage directions go in (brackets).</p>
   <div class="row"><button class="go" id="save">Save script</button><button id="cancel">Cancel</button></div>
 </section>
 
@@ -88,38 +93,74 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const say = t => { $('msg').textContent = t; $('msg').hidden = !t; if (t) $('msg').scrollIntoView({block: 'center'}); };
 
 /* ---------- reading a script ---------- */
-const HEADING = /^(ACT|SCENE|INT|EXT|FADE|CUT|END|THE END|LIGHTS|BLACKOUT|CURTAIN|INTERVAL|PROLOGUE|EPILOGUE|CONTINUED|MORE)\b/;
-const NAME = String.raw`\p{Lu}[\p{L}\p{N} .'’&/\-]{0,30}?`;
-const COLON = new RegExp(`^(${NAME})\\s*(\\([^)]*\\))?\\s*:\\s*(.*)$`, 'u');
-const INLINE = new RegExp(`^(\\p{Lu}[\\p{Lu}\\p{N} '’&/\\-]{1,28}?)(?:\\.\\s+|\\t+|\\s{2,})(\\S.*)$`, 'u');
-const ALONE = new RegExp(`^(${NAME})\\.?\\s*(\\([^)]*\\))?$`, 'u');
+const HEADING = /^(ACT|SCENE|INT|EXT|FADE|CUT|END|THE END|LIGHTS|BLACKOUT|CURTAIN|INTERVAL|PROLOGUE|EPILOGUE|CONTINUED|MORE|SETTING|TIME|PLACE|NOTES?|CAST|CHARACTERS?|DATE|PAGE|ROLE)\b/;
+const COMMON = new Set('YES NO OH AH WELL RIGHT OK OKAY SURE PLEASE SORRY THANKS THANK YOU HELLO HI HEY GOOD FINE REALLY WHAT WHY WHO HOW WHEN WHERE STOP WAIT LOOK LISTEN NOTHING NEVER MAYBE PERHAPS EXACTLY TRUE NOW THEN SO AND BUT I IT THE THIS THAT GO COME'.split(' '));
+const BR = String.raw`(\([^)]*\)|\[[^\]]*\])`; // (quietly) or [quietly]
+const LOOSE = String.raw`[\p{L}\p{N}#][\p{L}\p{N}# .'’&/\-]{0,30}?`;
+const CAPS = String.raw`[\p{Lu}\p{N}#][\p{Lu}\p{N}'’&/\-]*`;
+const TITLED = String.raw`(?:(?:[Mm][Rr][Ss]?|[Mm][Ss]|[Dd][Rr]|[Ss][Tt]|[Ss][Gg][Tt]|[Cc][Aa][Pp][Tt]|[Pp][Rr][Oo][Ff]|[Rr][Ee][Vv])\.? )?`;
+const WORD = String.raw`[\p{Lu}\p{N}#][\p{L}\p{N}'’&/\-]*`;
+const NAMED = `${TITLED}${WORD}(?: (?:of |the |and |in |& )*${WORD}){0,2}`;
+const STYLES = [ // how a script can set a name before its speech, clearest first
+  ['colon', `^(${LOOSE})\\s*${BR}?\\s*:\\s*(.*)$`],
+  ['gap', `^(${NAMED})(?:\\t\\s*|\\s{2,})()(\\S.*)$`],
+  ['alone', `^(${LOOSE})\\.?\\s*${BR}?$`],
+  ['bracket', `^(${NAMED})\\s*${BR}\\s*(\\S.*)$`],
+  ['dash', `^(${NAMED})\\s*(?:\\s-|[–—])\\s*()(\\S.*)$`],
+  ['dot', `^(${NAMED})\\.\\s+()(\\S.*)$`],
+  ['space', `^(${TITLED}${CAPS}(?: (?!I )${CAPS}){0,2}) ()((?=.*\\p{Ll})\\S.*)$`],
+].map(([style, re]) => [style, new RegExp(re, 'u')]);
 const caps = s => s === s.toUpperCase();
-const tidy = s => s.replace(/\s+/g, ' ').trim().toUpperCase();
+const tidy = s => s.replace(/\s+/g, ' ').trim().toUpperCase().replace(/ CONT['’]?D\.?$/, '');
+const direction = b => /cont|^.v\.?\s?o\b|^.o\.?\s?[sc]\b/i.test(b || '') ? '' : b || ''; // (CONT'D), (V.O.), (O.S.) are not acted
 
-function speech(raw) { // -> {who, text, sure} when the line opens a speech
-  let m = raw.match(COLON);
-  if (m && !HEADING.test(m[1]) && m[1].split(/\s+/).length <= 4) return {who: tidy(m[1]), text: [m[2], m[3]].filter(Boolean).join(' '), sure: caps(m[1])};
-  m = raw.match(ALONE);
-  if (m && caps(m[1]) && /\p{L}{2}/u.test(m[1]) && !HEADING.test(m[1])) return {who: tidy(m[1]), text: /cont|v\.?o|o\.?s/i.test(m[2] || '') ? '' : m[2] || '', sure: true};
-  m = raw.match(INLINE);
-  if (m && !HEADING.test(m[1])) return {who: tidy(m[1]), text: m[2], sure: false};
+function guess(raw) { // the clearest way this line could open a speech
+  for (const [style, re] of STYLES) {
+    const m = raw.match(re);
+    if (!m) continue;
+    const name = m[1].trim(), who = tidy(name), n = who.split(' ').length;
+    if (HEADING.test(who) || !/\p{L}{2}/u.test(who) || n > 4) continue;
+    if (style === 'alone' && !caps(name) && (n > 2 || raw.endsWith('.') || /^\p{Lu}{2,} /u.test(name) || !new RegExp(`^${NAMED}$`, 'u').test(name))) continue; // "BEN Fine." is a speech
+    return {who, style, caps: caps(name), text: [direction(m[2]), m[3]].filter(Boolean).join(' ')};
+  }
 }
-function parse(text) {
+/* names: {ANNA: true, NOTE: false} is what the user has said is, or is not, a character */
+function read(text, names = {}) {
   const raws = text.split(/\r?\n/).map(s => s.trim()).filter(s => !/^(page )?\d+\.?$/i.test(s) && !/^\((MORE|CONTINUED)\)$/i.test(s));
-  const opens = raws.map(speech), count = {};
-  for (const o of opens) if (o) count[o.who] = (count[o.who] || 0) + 1;
-  const out = [];
+  const guesses = raws.map(guess), count = {}, votes = {};
+  for (const g of guesses) if (g) count[g.who] = (count[g.who] || 0) + 1;
+  const often = g => count[g.who] > 1 && !COMMON.has(g.who);
+  for (const g of guesses) if (g && often(g)) votes[g.style] = (votes[g.style] || 0) + 1;
+  const main = STYLES.map(s => s[0]).reduce((a, b) => (votes[b] || 0) > (votes[a] || 0) ? b : a); // a script mostly sticks to one style
+
+  const sure = new Set(), maybe = {};
+  for (const g of guesses) if (g && names[g.who] === undefined) {
+    if (g.caps && /colon|alone/.test(g.style) || often(g) && (g.style === main || g.style === 'colon' || g.caps && g.style !== 'space')) sure.add(g.who);
+  }
+  for (const n in names) if (names[n]) sure.add(n);
+  for (const g of guesses) if (g && !sure.has(g.who) && names[g.who] === undefined && !COMMON.has(g.who)) maybe[g.who] = count[g.who];
+
+  const known = [...sure].sort((a, b) => b.length - a.length);
+  const opens = raws.map((raw, i) => {
+    const g = guesses[i];
+    if (g && sure.has(g.who) && (/colon|gap|alone|bracket/.test(g.style) || g.style === main || g.caps && g.style !== 'space')) return g;
+    // a known name then its speech, which starts with a capital ("Anna is here" and "Anna, wait" do not count)
+    const up = raw.toUpperCase(), who = known.find(n => up.startsWith(n) && (names[n] || main === 'space' && caps(raw.slice(0, n.length))));
+    const m = who && raw.slice(who.length).match(/^(?:\s*[:.–—\-]\s*|\s+)([^\p{Ll}\s].*)$/u);
+    if (m) return {who, text: m[1]};
+  });
+  const lines = [];
   let cur = null;
   raws.forEach((raw, i) => {
     const o = opens[i];
     if (!raw) { if (cur?.text) cur = null; }
-    // an uncertain name ("Listen: ...") only counts when it opens two or more lines
-    else if (o && (o.sure || count[o.who] > 1)) out.push(cur = {who: o.who, text: o.text});
+    else if (o) lines.push(cur = {who: o.who, text: o.text});
     else if (cur) cur.text += (cur.text ? ' ' : '') + raw;
-    else out.push({text: raw});
+    else lines.push({text: raw});
   });
-  return out.filter(l => l.text);
+  return {lines: lines.filter(l => l.text), maybe: Object.keys(maybe).sort((a, b) => maybe[b] - maybe[a]).slice(0, 12)};
 }
+const parse = (text, names) => read(text, names).lines;
 const spoken = t => t.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
 const words = t => spoken(t).toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{N}]+/gu) || [];
 
@@ -168,7 +209,7 @@ const mine = id => IDBKeyRange.bound(id + '|', id + '|\uffff');
 const key = l => `${scene.id}|${l.who}|${l.text}`;
 
 /* ---------- screens ---------- */
-let scene, lines = [], recorded = new Set(), editing;
+let scene, lines = [], recorded = new Set(), editing, names = {};
 function show(id) {
   halt(); stopRecording(); say('');
   for (const s of ['home', 'edit', 'play']) $(s).hidden = s !== id;
@@ -188,28 +229,45 @@ function home() {
 }
 function edit(s) {
   show('edit'); editing = s;
-  $('title').value = s?.title || ''; $('text').value = s?.text || ''; found();
+  $('title').value = s?.title || ''; $('text').value = s?.text || ''; names = {...s?.names}; found();
 }
 function cast(ls) { const c = {}; for (const l of ls) if (l.who) c[l.who] = (c[l.who] || 0) + 1; return c; }
 function found() {
-  const c = Object.entries(cast(parse($('text').value)));
-  $('found').textContent = c.length ? 'Characters found: ' + c.map(([n, k]) => `${n} (${k})`).join(', ') : 'No characters found yet.';
-  return c.length;
+  const {lines, maybe} = read($('text').value, names), c = cast(lines);
+  for (const n in names) c[n] ??= 0; // keep what the user switched off or added, so it can be undone
+  const chip = (n, on, label) => {
+    const b = el('button', {textContent: label, onclick: () => {
+      names[n] = !on; found();
+      [...document.querySelectorAll('#found button, #maybe button')].find(x => x.dataset.n === n)?.focus();
+    }});
+    b.dataset.n = n; b.ariaPressed = on; return b;
+  };
+  $('found').replaceChildren(...Object.entries(c).map(([n, k]) => chip(n, names[n] !== false, names[n] === false ? n : `${n} (${k})`)));
+  $('maybe').replaceChildren(...maybe.map(n => chip(n, false, n)));
+  $('maybebox').hidden = !maybe.length;
+  const k = Object.values(c).filter(Boolean).length;
+  $('foundhint').textContent = k ? 'The number is how many speeches they have. Tap anything that isn’t a character to remove it.' : 'No characters found yet.';
+  return k;
 }
+$('addname').onsubmit = e => {
+  e.preventDefault(); const n = tidy($('newname').value); if (!n) return;
+  names[n] = true; $('newname').value = ''; found();
+  say(cast(parse($('text').value, names))[n] ? '' : `No speeches found for ${n}. Check the spelling matches the script, and that the name comes at the start of a line.`);
+};
 $('text').oninput = found;
 $('add').onclick = () => edit();
 $('cancel').onclick = () => editing ? open(editing) : home();
 $('save').onclick = () => {
-  if (!found()) return say('No characters found. Put each name before its line, like “ANNA: Hello”.');
+  if (!found()) return say('No characters found. Type a character’s name under “Someone missing?” and tap Add.');
   const s = editing || {id: Date.now().toString(36), me: [], voices: {}};
-  s.title = $('title').value.trim() || 'Untitled script'; s.text = $('text').value;
+  s.title = $('title').value.trim() || 'Untitled script'; s.text = $('text').value; s.names = names;
   if (!editing) scenes.push(s);
   editing = s;
   if (store()) open(s);
 };
 
 async function open(s) {
-  scene = s; lines = parse(s.text); recorded = new Set();
+  scene = s; lines = parse(s.text, s.names); recorded = new Set();
   show('play'); $('name').textContent = s.title; $('recmode').checked = false;
   s.me = s.me.filter(n => cast(lines)[n]);
   setup(); draw();
@@ -407,7 +465,7 @@ $('export').onclick = async () => {
   try {
     const recs = {};
     for (const k of recorded) recs[k.slice(scene.id.length + 1)] = await dataUrl(await rec('readonly', o => o.get(k)));
-    const {title, text, me} = scene, url = URL.createObjectURL(new Blob([JSON.stringify({offbook: 1, title, text, me, recs})], {type: 'application/json'}));
+    const {title, text, me, names} = scene, url = URL.createObjectURL(new Blob([JSON.stringify({offbook: 1, title, text, me, names, recs})], {type: 'application/json'}));
     el('a', {href: url, download: title.replace(/[^\p{L}\p{N} -]/gu, '') + '.offbook.json'}).click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch { say('Could not make the file.'); }
@@ -417,7 +475,8 @@ $('load').onchange = async e => {
   try {
     const d = JSON.parse(await f.text());
     if (d.offbook !== 1 || typeof d.text !== 'string') throw 0;
-    const s = {id: Date.now().toString(36), title: String(d.title || 'Untitled script'), text: d.text, me: Array.isArray(d.me) ? d.me.map(String) : [], voices: {}};
+    const s = {id: Date.now().toString(36), title: String(d.title || 'Untitled script'), text: d.text, me: Array.isArray(d.me) ? d.me.map(String) : [], voices: {},
+      names: Object.fromEntries(Object.entries(d.names || {}).map(([n, on]) => [n, on === true]))};
     for (const [k, v] of Object.entries(d.recs || {})) if (/^data:(audio|video)\//.test(v)) { const b = await (await fetch(v)).blob(); await rec('readwrite', o => o.put(b, s.id + '|' + k)); }
     scenes.push(s); if (store()) open(s);
   } catch { say('That file could not be opened. It should be one made with “Save to file”.'); }
@@ -429,24 +488,39 @@ $('pdf').onchange = async e => {
   try {
     const t = /\.pdf$/i.test(f.name) || f.type === 'application/pdf' ? await pdfText(f) : await f.text();
     if (!t.trim()) return say('That PDF is a scan (pictures of pages), so there is no text to read. Open it on a phone or in Google Docs to copy the text out, then paste it here.');
-    $('text').value = t; $('title').value ||= f.name.replace(/\.\w+$/, ''); say(''); found();
+    $('text').value = t; names = {}; $('title').value ||= f.name.replace(/\.\w+$/, ''); say(''); found();
   } catch { say('Could not read that file. PDFs need an internet connection. You can also paste the script in.'); }
 };
 async function pdfText(f) {
   const base = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/legacy/build/';
   const pdfjs = await import(base + 'pdf.min.mjs');
   pdfjs.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
-  const doc = await pdfjs.getDocument({data: await f.arrayBuffer()}).promise, out = [];
+  const doc = await pdfjs.getDocument({data: await f.arrayBuffer()}).promise, pages = [];
   for (let n = 1; n <= doc.numPages; n++) {
     const rows = [];
     for (const it of (await (await doc.getPage(n)).getTextContent()).items) {
-      if (!it.str.trim()) continue;
-      const x = it.transform[4], y = it.transform[5], h = it.height || 10;
-      let r = rows.at(-1);
-      if (!r || Math.abs(r.y - y) > h / 2) rows.push(r = {y, end: x, s: ''});
-      const gap = x - r.end;
-      r.s += (r.s && gap > h ? '  ' : r.s && gap > h * .1 ? ' ' : '') + it.str; r.end = x + it.width;
+      const [, slant, , , x, y] = it.transform, h = it.height || 10;
+      if (!it.str.trim() || Math.abs(slant) > .1) continue; // slanted text is a watermark
+      let r = rows.findLast(r => Math.abs(r.y - y) <= h / 2);
+      if (!r) rows.push(r = {y, items: []});
+      r.items.push({x, h, end: x + it.width, str: it.str});
     }
+    rows.sort((a, b) => b.y - a.y); // names in a margin column can be stored apart from their speeches
+    for (const r of rows) {
+      let end; r.s = '';
+      for (const it of r.items.sort((a, b) => a.x - b.x)) {
+        const gap = it.x - end;
+        r.s += (gap > it.h ? '  ' : gap > it.h * .1 ? ' ' : '') + it.str; end = it.end;
+      }
+    }
+    pages.push(rows);
+  }
+  // the same words at the top or bottom of most pages, and nowhere else, are a header or footer
+  const plain = r => r.s.replace(/\d+/g, '').trim(), edge = {}, inner = new Set();
+  for (const rows of pages) rows.forEach((r, i) => { const t = plain(r); if (i && i < rows.length - 1) inner.add(t); else edge[t] = (edge[t] || 0) + 1; });
+  const out = [];
+  for (let rows of pages) {
+    rows = rows.filter(r => { const t = plain(r); return inner.has(t) || edge[t] < 3 || edge[t] <= pages.length / 2; });
     const gaps = rows.slice(1).map((r, i) => rows[i].y - r.y).filter(g => g > 0).sort((a, b) => a - b), usual = gaps[gaps.length >> 1];
     rows.forEach((r, i) => { if (i && rows[i - 1].y - r.y > usual * 1.4) out.push(''); out.push(r.s); });
   }
@@ -465,6 +539,16 @@ if (location.hash === '#test') {
   eq(p('ACT ONE\n\nANNA: Hi.\nListen: go now.\nBEN: (sits) No.\nStill no.\n\nLights fade.'), ['->ACT ONE', 'ANNA>Hi. Listen: go now.', 'BEN>(sits) No. Still no.', '->Lights fade.']);
   eq(p("INT. BAR - DAY\n\nANNA (CONT'D)\nHello.\n12\nThere.\n\nDR. BEN\n\nHi!\nNO!"), ['->INT. BAR - DAY', 'ANNA>Hello. There.', 'DR. BEN>Hi! NO!']);
   eq(p('HAMLET. To be.\nGHOST\tMark me.\nHAMLET  I will.\nGHOST. OK. Fine.'), ['HAMLET>To be.', 'GHOST>Mark me.', 'HAMLET>I will.', 'GHOST>OK. Fine.']);
+  const ab = ['ANNA>Is it late?', 'BEN>Very late.', 'ANNA>Go home.', 'BEN>Fine.'], say4 = f => ['Anna|Is it late?', 'Ben|Very late.', 'Anna|Go home.', 'Ben|Fine.'].map(s => f(...s.split('|')));
+  for (const f of [(n, t) => `${n}: ${t}`, (n, t) => `${n}\n${t}\n`, (n, t) => `${n}\n\n${t}\n`, (n, t) => `${n}\t${t}`, (n, t) => `${n} – ${t}`, (n, t) => `${n} - ${t}`, (n, t) => `${n}. ${t}`,
+    (n, t) => `${n.toUpperCase()} ${t}`, (n, t) => `${n.toUpperCase()}. ${t}`, (n, t) => `${n.toLowerCase()}: ${t}`, (n, t) => `${n.toUpperCase()} (V.O.)\n${t}`]) eq(p(say4(f).join('\n')), ab);
+  eq(p('Anna (sits) Hello.\nBen (stands) No.\nAnna (sighs) Fine.\nBen (nods) Yes.')[1], 'BEN>(stands) No.');
+  eq(p('ANNA\nHello.\nANNA crosses to Ben.\nBEN\nNo.\nYes. I do.\nYes. I did.'), ['ANNA>Hello. ANNA crosses to Ben.', 'BEN>No. Yes. I do. Yes. I did.']);
+  eq(p('ANNA I am here.\nBEN Good.\nANNA I know.\nBEN Is it?'), ['ANNA>I am here.', 'BEN>Good.', 'ANNA>I know.', 'BEN>Is it?']);
+  const told = 'Anna Hello there.\nBen Hi.\nAnna is tired.\nNurse: Next!';
+  eq(read(told).maybe, ['NURSE']);
+  eq(parse(told, {ANNA: true, BEN: true, NURSE: true}).map(l => l.who + '>' + l.text), ['ANNA>Hello there.', 'BEN>Hi. Anna is tired.', 'NURSE>Next!']);
+  eq(parse('ANNA\nHi.\nBANG\nWhat?', {BANG: false}).map(l => l.who + '>' + l.text), ['ANNA>Hi. BANG What?']);
   eq(words("(Aside) I’m here—now!"), ['im', 'here', 'now']);
   eq(matched(['a', 'b', 'c'], ['a', 'x', 'c']), [true, false, true]);
   eq(finished(words('I will see you when you get there'), words('I will see you')), false);
